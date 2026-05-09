@@ -1,0 +1,51 @@
+FROM centos:7
+
+ARG MYSQL_CLIENT_SERIES=8.4
+ARG CENTOS_VAULT_BASEURL=https://mirrors.aliyun.com/centos-vault
+ARG PERCONA_REPO_BASEURL=https://mirrors.ustc.edu.cn/percona
+
+RUN sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* && \
+    sed -i "s|#baseurl=http://mirror.centos.org|baseurl=${CENTOS_VAULT_BASEURL}|g" /etc/yum.repos.d/CentOS-* && \
+    yum -y install wget curl ca-certificates && \
+    yum -y remove mariadb-libs || true && \
+    yum clean all
+
+RUN yum -y install \
+      cmake \
+      gcc \
+      gcc-c++ \
+      make \
+      git \
+      file \
+      findutils \
+      glib2-devel \
+      libatomic \
+      openssl-devel \
+      pcre2-devel \
+      tar \
+      which \
+      xz \
+      zlib-devel && \
+    yum clean all
+
+RUN case "$MYSQL_CLIENT_SERIES" in \
+      8.4) \
+        yum -y install https://repo.mysql.com/mysql84-community-release-el7.rpm && \
+        rpm --import https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 && \
+        yum -y install mysql-community-client mysql-community-devel \
+        ;; \
+      5.7) \
+        yum -y install https://repo.percona.com/yum/percona-release-latest.noarch.rpm && \
+        percona-release setup -y ps57 && \
+        sed -ri "s|https?://repo.percona.com|${PERCONA_REPO_BASEURL}|g" /etc/yum.repos.d/percona*.repo && \
+        rpm --import /etc/pki/rpm-gpg/PERCONA-PACKAGING-KEY && \
+        yum -y install Percona-Server-client-57 Percona-Server-devel-57 \
+        ;; \
+      *) \
+        echo "Unsupported MYSQL_CLIENT_SERIES=$MYSQL_CLIENT_SERIES for EL7 builder" >&2 && \
+        exit 1 \
+        ;; \
+    esac && \
+    yum clean all
+
+WORKDIR /workspace

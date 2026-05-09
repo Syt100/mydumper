@@ -38,6 +38,7 @@
 #include "mydumper_global.h"
 #include "mydumper_create_jobs.h"
 #include "mydumper_file_handler.h"
+#include "src/processlist_utils.h"
 
 /* Program options */
 gchar *tidb_snapshot = NULL;
@@ -82,7 +83,7 @@ static guint pause_at=0;
 static guint resume_at=0;
 static gchar **db_items=NULL;
 static GRecMutex *ready_table_dump_mutex = NULL;
-static gboolean ftwrl_completed=FALSE;
+static gint ftwrl_completed=FALSE;
 static
 void initialize_start_dump(){
   all_dbts=g_hash_table_new(g_str_hash, g_str_equal);
@@ -184,10 +185,13 @@ void *monitor_ftwrl_thread (void *thread_id){
   MYSQL *conn;
   MYSQL_RES *res = NULL;
   gboolean ftwrl_found_in_processlist = FALSE;
+  guint monitored_thread_id = *((guint *)thread_id);
+
+  g_free(thread_id);
   conn = mysql_init(NULL);
   m_connect(conn);
   gchar *query=NULL;
-  while (!ftwrl_completed){
+  while (!g_atomic_int_get(&ftwrl_completed)){
     if (ftwrl_found_in_processlist == TRUE) {
       sleep(ftwrl_max_wait_time);
     } else {
@@ -203,8 +207,8 @@ void *monitor_ftwrl_thread (void *thread_id){
       int id_col = -1, info_col=-1; 
       determine_columns_on_show_processlist(mysql_fetch_fields(res), mysql_num_fields(res), &id_col, NULL, NULL, NULL, &info_col);
       while ((row = mysql_fetch_row(res))) {
-        if ((atol(row[id_col]) == *((guint *)(thread_id)))){
-           if (!strcasecmp(FLUSH_TABLES_WITH_READ_LOCK, row[info_col]) || !strcasecmp(FLUSH_NO_WRITE_TO_BINLOG_TABLES, row[info_col])){
+        if (processlist_row_has_thread_id(row, id_col, monitored_thread_id)){
+           if (info_col >= 0 && processlist_info_is_ftwrl_command(row[info_col])){
              if (ftwrl_found_in_processlist == TRUE){
                m_query_warning(conn, query = g_strdup_printf("KILL QUERY %lu", atol(row[id_col])), "Could not KILL slow query", NULL);
                g_free(query);
@@ -566,8 +570,10 @@ void send_backup_stage_end(MYSQL *conn){
 
 static
 void send_flush_table_with_read_lock(MYSQL *conn){
-  guint id=mysql_thread_id(conn);
-  m_thread_new("mon_ftwrl", monitor_ftwrl_thread, &id, "FTWRL monitor thread could not be created");
+  guint *id = g_new(guint, 1);
+  *id=mysql_thread_id(conn);
+  g_atomic_int_set(&ftwrl_completed, FALSE);
+  m_thread_new("mon_ftwrl", monitor_ftwrl_thread, id, "FTWRL monitor thread could not be created");
 
   guint i=0;
 try_FLUSH_NO_WRITE_TO_BINLOG_TABLES:
@@ -581,7 +587,7 @@ try_FLUSH_TABLES_WITH_READ_LOCK:
       ( ftwrl_timeout_retries == 0 || i < ftwrl_timeout_retries ))
       goto try_FLUSH_TABLES_WITH_READ_LOCK;
 
-  ftwrl_completed=TRUE;
+  g_atomic_int_set(&ftwrl_completed, TRUE);
 }
 
 static
@@ -1033,6 +1039,7 @@ void start_dump(struct configuration *conf, GOptionContext *context) {
       break;
     case LOCK_ALL:
       send_lock_all_tables(conn);
+      release_global_lock_function = &send_unlock_tables;
       break;
     case AUTO:
       determine_ddl_lock_function(&second_conn, &acquire_global_lock_function,&release_global_lock_function, &acquire_ddl_lock_function, &release_ddl_lock_function, &release_binlog_function);
@@ -1435,4 +1442,3 @@ void start_dump(struct configuration *conf, GOptionContext *context) {
   free_regex();
   free_common();
 }
-

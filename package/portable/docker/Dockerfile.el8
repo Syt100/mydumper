@@ -1,0 +1,48 @@
+FROM rockylinux:8
+
+ARG MYSQL_CLIENT_SERIES=8.4
+ARG MYSQL_REPO_BASEURL=https://mirrors.ustc.edu.cn/mysql-repo/yum
+
+RUN sed -ri 's|^mirrorlist=|#mirrorlist=|g' /etc/yum.repos.d/Rocky-*.repo && \
+    sed -ri 's|^#baseurl=http://dl.rockylinux.org/\$contentdir/\$releasever/|baseurl=https://mirrors.aliyun.com/rockylinux/8/|g' /etc/yum.repos.d/Rocky-*.repo && \
+    dnf -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs install ca-certificates curl wget && \
+    dnf -y remove \
+      mariadb-connector-c \
+      mariadb-connector-c-config \
+      mariadb-connector-c-devel || true && \
+    dnf clean all
+
+RUN dnf -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs install \
+      cmake \
+      gcc \
+      gcc-c++ \
+      make \
+      git \
+      file \
+      findutils \
+      glib2-devel \
+      libatomic \
+      openssl-devel \
+      pcre2-devel \
+      tar \
+      which \
+      xz \
+      zlib-devel && \
+    dnf clean all
+
+RUN case "$MYSQL_CLIENT_SERIES" in \
+      8.4) \
+        dnf -y install https://repo.mysql.com/mysql84-community-release-el8.rpm && \
+        rpm --import https://repo.mysql.com/RPM-GPG-KEY-mysql-2025 && \
+        dnf -y module disable mysql && \
+        sed -ri "s|https?://repo.mysql.com/yum|${MYSQL_REPO_BASEURL}|g" /etc/yum.repos.d/mysql-community*.repo && \
+        dnf -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs install mysql-community-client mysql-community-devel \
+        ;; \
+      *) \
+        echo "Unsupported MYSQL_CLIENT_SERIES=$MYSQL_CLIENT_SERIES for EL8 builder" >&2 && \
+        exit 1 \
+        ;; \
+    esac && \
+    dnf clean all
+
+WORKDIR /workspace
